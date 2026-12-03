@@ -59,6 +59,15 @@ function cleanName(value) {
   return name;
 }
 
+/** Manual codes keep the security.cjs rules, but report failures as a BetaError. */
+function manualCode(code) {
+  try {
+    return validateManualCode(code);
+  } catch (error) {
+    throw new BetaError('bad_code', error.message);
+  }
+}
+
 function testerStatus(row, nowIso) {
   if (!row.active) return 'disabled';
   if (row.expires_at && row.expires_at <= nowIso) return 'expired';
@@ -116,13 +125,15 @@ function createBetaService({ db, config, agreement, now = () => Date.now() }) {
   function createTester({ name, code, expiresAt } = {}) {
     const cleanedName = cleanName(name);
     const generated = code === undefined || code === null || code === '';
-    const normalized = generated ? generateUniqueCode() : validateManualCode(code);
+    const manual = generated ? null : manualCode(code);
     const expiry = parseExpiry(expiresAt);
     if (expiry && expiry <= toIso(now())) {
       throw new BetaError('bad_expiry', 'The expiry date is already in the past.');
     }
     try {
       return transaction(db, () => {
+        // Generate inside the write transaction so the uniqueness check and insert are atomic.
+        const normalized = manual ?? generateUniqueCode();
         const info = db
           .prepare('INSERT INTO beta_testers (name, code_hash, active, created_at, expires_at) VALUES (?, ?, 1, ?, ?)')
           .run(cleanedName, hashCode(config.pepper, normalized), toIso(now()), expiry);
@@ -144,6 +155,32 @@ function createBetaService({ db, config, agreement, now = () => Date.now() }) {
 
   function getTester(id) {
     return db.prepare('SELECT * FROM beta_testers WHERE id = ?').get(id) ?? null;
+  }
+
+  /** Re-reads the tester inside the caller's transaction so a concurrent delete cannot slip in. */
+  function requireTester(testerId) {
+    const row = Number.isSafeInteger(testerId) && testerId > 0 ? getTester(testerId) : null;
+    if (!row) throw new BetaError('not_found', 'That tester does not exist.');
+    return row;
+  }
+
+  /**
+   * The only tester shape the admin API returns. It never carries the code hash or the
+   * personal message text; the dashboard reads a message on demand through getTesterMessage.
+   */
+  function adminTesterView(row) {
+    return {
+      id: row.id,
+      name: row.name,
+      active: Boolean(row.active),
+      status: testerStatus(row, toIso(now())),
+      expiresAt: row.expires_at ?? null,
+      hasMessage: Boolean(row.personal_message),
+    };
+  }
+
+  function getTesterMessage(testerId) {
+    return requireTester(testerId).personal_message || null;
   }
 
   /** Accepts a numeric id or an exact (case-insensitive) name. */
@@ -171,6 +208,7 @@ function createBetaService({ db, config, agreement, now = () => Date.now() }) {
 
   function setActive(testerId, active) {
     return transaction(db, () => {
+      requireTester(testerId);
       db.prepare('UPDATE beta_testers SET active = ? WHERE id = ?').run(active ? 1 : 0, testerId);
       const revoked = active ? 0 : revokeTesterSessions(testerId);
       logEvent({ testerId, type: active ? 'tester_enabled' : 'tester_disabled', metadata: { revokedSessions: revoked } });
@@ -348,11 +386,19 @@ function createBetaService({ db, config, agreement, now = () => Date.now() }) {
     });
   }
 
+  /**
+   * Unlike createTester, a past expiry is accepted here: it expires the tester immediately.
+   * Sessions are not revoked; validateSession refuses them while the tester is expired, and each
+   * session keeps its own expires_at (capped at the tester expiry that applied at login).
+   */
   function setExpiry(testerId, value) {
     const expiry = parseExpiry(value);
-    db.prepare('UPDATE beta_testers SET expires_at = ? WHERE id = ?').run(expiry, testerId);
-    logEvent({ testerId, type: 'expiry_changed', metadata: { expiresAt: expiry } });
-    return getTester(testerId);
+    return transaction(db, () => {
+      requireTester(testerId);
+      db.prepare('UPDATE beta_testers SET expires_at = ? WHERE id = ?').run(expiry, testerId);
+      logEvent({ testerId, type: 'expiry_changed', metadata: { expiresAt: expiry } });
+      return getTester(testerId);
+    });
   }
 
   function setMessage(testerId, value) {
@@ -360,6 +406,7 @@ function createBetaService({ db, config, agreement, now = () => Date.now() }) {
       throw new BetaError('bad_message', 'Messages must be plain text of at most 500 characters.');
     }
     return transaction(db, () => {
+      requireTester(testerId);
       db.prepare('UPDATE beta_testers SET personal_message = ? WHERE id = ?').run(value.trim() || null, testerId);
       logEvent({ testerId, type: 'message_changed' });
       return getTester(testerId);
@@ -368,15 +415,22 @@ function createBetaService({ db, config, agreement, now = () => Date.now() }) {
 
   function rotateCode(testerId, code) {
     const generated = code === undefined || code === null || code === '';
-    const normalized = generated ? generateUniqueCode() : validateManualCode(code);
+    const manual = generated ? null : manualCode(code);
     try {
       return transaction(db, () => {
-        db.prepare('UPDATE beta_testers SET code_hash = ? WHERE id = ?').run(hashCode(config.pepper, normalized), testerId);
+        const current = requireTester(testerId);
+        const normalized = manual ?? generateUniqueCode();
+        const codeHash = hashCode(config.pepper, normalized);
+        if (codeHash === current.code_hash) {
+          throw new BetaError('same_code', "That is already this tester's access code. Nothing changed and no sessions were revoked.");
+        }
+        db.prepare('UPDATE beta_testers SET code_hash = ? WHERE id = ?').run(codeHash, testerId);
         const revoked = revokeTesterSessions(testerId);
         logEvent({ testerId, type: 'code_rotated', metadata: { revokedSessions: revoked } });
         return { tester: getTester(testerId), code: normalized, generated, revokedSessions: revoked };
       });
     } catch (error) {
+      if (error instanceof BetaError) throw error;
       if (/UNIQUE constraint failed: beta_testers\.code_hash/i.test(error.message)) {
         throw new BetaError('duplicate_code', 'That access code is already assigned to another tester.');
       }
@@ -646,6 +700,7 @@ function createBetaService({ db, config, agreement, now = () => Date.now() }) {
     const rows = db
       .prepare(
         `SELECT t.id, t.name, t.active, t.created_at, t.expires_at, t.last_login_at,
+                (t.personal_message IS NOT NULL) AS has_message,
                 (SELECT COUNT(*) FROM beta_events e WHERE e.tester_id = t.id AND e.event_type = 'login') AS logins,
                 (SELECT COUNT(*) FROM beta_events e WHERE e.tester_id = t.id AND e.event_type = 'visit') AS visits,
                 (SELECT MAX(e.created_at) FROM beta_events e WHERE e.tester_id = t.id AND e.event_type = 'visit') AS last_visit_at,
@@ -658,6 +713,8 @@ function createBetaService({ db, config, agreement, now = () => Date.now() }) {
       id: row.id,
       name: row.name,
       status: testerStatus(row, nowIso),
+      active: Boolean(row.active),
+      hasMessage: Boolean(row.has_message),
       logins: row.logins,
       visits: row.visits,
       lastLoginAt: row.last_login_at,
@@ -709,6 +766,7 @@ function createBetaService({ db, config, agreement, now = () => Date.now() }) {
   }
 
   return {
+    adminTesterView,
     agreement,
     authenticate,
     cleanup,
@@ -720,6 +778,7 @@ function createBetaService({ db, config, agreement, now = () => Date.now() }) {
     setMessage,
     lookupMessage,
     getTester,
+    getTesterMessage,
     listAgreementsFor,
     logout,
     adminLoginGate,

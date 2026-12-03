@@ -128,6 +128,8 @@ Configure these in the env file the server actually loads, or in the Plesk Node.
 
 ## 4. Administration CLI
 
+Everyday tester management (create, rotate codes, enable/disable, expiry, personal messages, delete, and the access switch) is available in the web dashboard (section 5) with the same rules. The CLI remains for server-side work and as an equivalent fallback.
+
 Manage testers and inspect usage via `scripts/isquared-beta-admin.cjs`:
 
 ```bash
@@ -202,6 +204,7 @@ npm run isquared:beta -- rotate-code "Jane Smith" --generate
 # Or assign a new manual code:
 npm run isquared:beta -- rotate-code "Jane Smith" --code "NEW99X"
 ```
+Rotating to the tester's current code (after spaces, hyphens and case are ignored) is refused with "That is already this tester's access code"; nothing changes and no sessions are revoked.
 
 #### 8. Adjust Expiration Date
 Set an expiration date or remove expiration:
@@ -211,6 +214,11 @@ npm run isquared:beta -- set-expiry "Jane Smith" none
 # Flag style:
 npm run isquared:beta -- set-expiry --name "Jane Smith" --expires 2027-01-15
 ```
+Expiry semantics (CLI and dashboard are the same):
+- A `YYYY-MM-DD` date means 23:59:59.999 **UTC** on that date; other values are read by JavaScript `Date.parse` (an ISO timestamp with `Z` is safest). Out-of-range days roll over the way `Date.parse` does (for example `2027-02-30` becomes 2 March 2027); unreadable text is rejected.
+- Creating a tester rejects an expiry that is already past. Changing the expiry of an existing tester accepts a past date and expires that tester immediately.
+- Changing the expiry never revokes sessions. While a tester is expired every session is refused. If the expiry is later extended or removed, a session that was blocked only by the tester expiry works again, provided it is not revoked, its own expiry has not passed, and it is still inside the idle window.
+- A session's own expiry is capped at the tester expiry in force when the tester signed in. Extending the tester expiry later does not lengthen sessions that already exist; the tester signs in again after that session ends.
 
 #### 9. Clear Rate-Limit Lockout
 If an IP or global counter locked out access attempts:
@@ -277,7 +285,29 @@ When `ISQUARED_ADMIN_USERNAME` and `ISQUARED_ADMIN_PASSWORD_HASH` are set:
   - One click turns tester access off for everyone. Signed-in sessions and protected APIs stop working immediately. Turning it back on restores sessions that have not expired and were still inside their idle window when access was turned off. The idle clock does not run during the pause, and session expiry dates are not extended.
   - While tester access is off, the access page shows an orange-red notice at the top right reading "Closed for changes." Entering a code then shows "We're glad you're here but we need to make some changes. Please come back later or contact David Grimsley." and the static full-screen note. It does not show that person's personal message. Turning access back on restores the personal message when one is set.
   - Permanently delete one tester by typing that tester's exact name. This removes that tester's code, personal message, sessions, agreement acceptances, events, and simulator rows. Shared agreement text, rate-limit buckets, simulator budget settings, admin sessions, and other testers stay.
+  - **Add a tester:** a name (1-100 printable characters, unique regardless of case), a generated 12-character code (recommended) or a chosen code (5-32 letters or digits; spaces and hyphens are ignored), and an optional expiry date (end of that day in UTC; cannot already be past). The new row appears in the table without a page reload.
+  - **Manage** (one button per row) opens a panel for that tester:
+    - *Disable / enable this tester.* Disabling blocks the code and revokes that tester's current sessions immediately. Enabling makes the code work again but does not restore revoked sessions; the tester signs in again. Other testers are unaffected, and the global access switch is separate. Like the global switch, disabling does not stop a simulator preview a device already holds.
+    - *Rotate access code* (generated or chosen). A confirmation step explains that the old code stops working immediately and every session of that tester is revoked. Rotating to the current code is refused without revoking anything.
+    - *Expiry:* save a date or remove the expiry, with the semantics described under "Adjust Expiration Date" in section 4.
+    - *Personal message:* load, edit, replace, or clear the plain-text message (at most 500 characters, counted in UTF-16 units so an emoji counts as two; control and bidirectional-override characters are rejected; whitespace-only clears it). The dashboard states that anyone who enters the code sees the message before signing in, so it is not private.
+  - **Codes are shown once.** After creating a tester or rotating a code, the code appears in a highlighted panel with a Copy button. It stays until you choose "I have saved it. Hide the code"; leaving the page while it is shown asks for confirmation, and the code is removed from the page when hidden or when the page is left. Only a keyed hash is stored, so a lost code cannot be recovered: rotate the code again. Another create or rotation is blocked while a code is on screen. If the connection drops after you submit, refresh to see whether the change happened and rotate the code if you did not see it.
+  - **Messages are read on demand.** The summary API, the dashboard HTML, and the table show only whether a message is set. The current text is fetched only when the Manage panel opens, through an admin-only, same-origin, CSRF-checked, `no-store` request. A response for a tester whose panel is no longer open is ignored, and if loading fails the editor stays disabled so a saved message cannot be overwritten blindly.
+  - Every change shows a status line. An expired admin session sends you to sign-in, except while a code is on screen (then the dashboard asks you to save it first). A busy database answers "Nothing changed"; duplicate names or codes, invalid codes, dates or messages, and missing testers produce specific messages. Buttons are disabled while a change is in flight so a double click submits once. The panels are keyboard-operable (Escape closes the Manage panel or its rotate confirmation) and stack into one column on narrow screens.
   - Ordinary tester sessions **cannot** access the admin dashboard or its API endpoints.
+- **Admin API routes** (all under `/iSquared/admin/api/`, admin session required; POST routes use the same same-origin, double-submit CSRF and `application/json` checks as the access switch and delete):
+
+  | Route | Body | Notes |
+  | --- | --- | --- |
+  | `POST testers/create` | `{ name, codeMode: "generate" \| "manual", code?, expiresAt?: "YYYY-MM-DD" \| null }` | Returns the tester summary and the code once. |
+  | `POST testers/rotate-code` | `{ testerId, codeMode, code? }` | Returns the new code once and the number of revoked sessions. `409 same_code` for the current code. |
+  | `POST testers/active` | `{ testerId, active: boolean }` | Disabling returns the number of revoked sessions. |
+  | `POST testers/expiry` | `{ testerId, expiresAt: string \| null }` | `null`, `""` or `"none"` removes the expiry. |
+  | `POST testers/message` | `{ testerId, message: string }` | `""` clears. The text is not echoed. Body limit 4 KB (other routes keep 2 KB). |
+  | `GET testers/message?testerId=N` | — | Requires the `X-CSRF-Token` header. Returns `{ message }` with `Cache-Control: private, no-store`. |
+
+  `testerId` must be a positive JSON integer. Responses carry only `{ id, name, active, status, expiresAt, hasMessage }` for a tester, never the code hash or message text. Errors: `400` invalid input, `401` no admin session, `403` cross-origin or CSRF failure, `404` missing tester, `409` duplicate name/code or same code, `503` busy database. Server logs never include codes or message text.
+- **Still terminal-only:** hashing a new admin password (`hash-password`) and changing admin credentials, schema `init`, clearing rate-limit lockouts (`unlock`), session `cleanup`, printing the `agreement`, per-tester `show`/`history` with event details, and `stats`/`list --json` exports.
 
 ---
 

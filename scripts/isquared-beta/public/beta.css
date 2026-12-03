@@ -100,7 +100,7 @@ body {
 .lead { margin: 0; color: var(--muted); }
 label { display: block; margin: 0 0 6px; font-size: 14px; color: var(--muted); }
 
-input[type="text"], input[type="password"], input[type="search"], select {
+input[type="text"], input[type="password"], input[type="search"], input[type="date"], select, textarea {
   width: 100%;
   padding: 12px 14px;
   font: inherit;
@@ -137,7 +137,7 @@ input[type="text"], input[type="password"], input[type="search"], select {
 .access-closed-note { margin: 10px 0 0; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
 .access-closed-note[hidden] { display: none; }
 
-input:focus-visible, select:focus-visible, button:focus-visible, a:focus-visible {
+input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-visible, a:focus-visible, [tabindex="-1"]:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -424,6 +424,37 @@ button.danger { color: var(--danger); border-color: rgba(255, 122, 133, 0.55); }
 #delete-panel label { display: block; margin: 12px 0; }
 #delete-panel input { width: min(100%, 320px); }
 
+/* Tester management */
+.wide [hidden] { display: none !important; }
+.admin-panel { margin-bottom: 20px; padding: 16px; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; }
+.admin-panel h2 { margin: 0 0 10px; font-size: 18px; }
+.admin-panel h3 { margin: 0 0 6px; font-size: 16px; }
+.admin-panel p { margin: 0 0 10px; }
+.admin-panel fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.admin-panel legend { margin: 0 0 6px; padding: 0; font-size: 14px; color: var(--muted); }
+.admin-panel textarea { resize: vertical; min-height: 96px; white-space: pre-wrap; }
+.admin-panel input:disabled, .admin-panel textarea:disabled { opacity: 0.55; cursor: not-allowed; }
+.admin-panel button, .row-actions button { padding: 9px 14px; margin: 4px 8px 4px 0; color: var(--text); background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; }
+.admin-panel button.danger, .row-actions button.danger { color: var(--danger); border-color: rgba(255, 122, 133, 0.55); }
+.admin-panel button:disabled { opacity: 0.45; cursor: not-allowed; }
+.row-actions { white-space: nowrap; }
+.row-actions button { margin: 0; padding: 6px 12px; }
+/* Keep row actions reachable when the table scrolls sideways, and let long names wrap. */
+.table-wrap thead th:last-child, .table-wrap .row-actions { position: sticky; right: 0; z-index: 1; background: var(--panel-2); box-shadow: -10px 0 10px -10px rgba(0, 0, 0, 0.8); }
+.table-wrap tbody th { white-space: normal; overflow-wrap: anywhere; min-width: 12ch; }
+.choice { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; color: var(--text); cursor: pointer; }
+.choice input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
+.form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; margin-bottom: 8px; }
+.form-grid .meta { margin: 6px 0 0; }
+.panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.manage-sections { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; }
+.manage-section { padding: 14px; background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px; }
+.confirm-box { margin-top: 10px; padding: 12px; border: 1px solid rgba(255, 122, 133, 0.55); border-radius: 8px; }
+.code-reveal { border-color: var(--accent-border); box-shadow: 0 0 24px rgba(171, 239, 163, 0.12); }
+.code-value { display: block; margin: 0 0 12px; padding: 12px 14px; font: 600 24px/1.3 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: 0.08em; overflow-wrap: anywhere; color: var(--accent); background: var(--panel-2); border: 1px dashed var(--accent-border); border-radius: 10px; user-select: all; }
+.panel-actions { display: flex; flex-wrap: wrap; gap: 0; }
+.over-limit { color: var(--danger); }
+
 @media (max-width: 960px) {
   .about-grid {
     grid-template-columns: 1fr;
@@ -435,6 +466,14 @@ button.danger { color: var(--danger); border-color: rgba(255, 122, 133, 0.55); }
 }
 
 @media (max-width: 600px) {
+  .admin-panel { padding: 12px; }
+  .manage-section { padding: 12px; }
+  .form-grid, .manage-sections { grid-template-columns: minmax(0, 1fr); }
+  .panel-head { flex-wrap: wrap; }
+  .code-value { font-size: 20px; }
+  .admin-panel button { width: 100%; margin-right: 0; }
+  .bar { flex-wrap: wrap; }
+
   .access-row,
   .details-grid,
   .action-row {
