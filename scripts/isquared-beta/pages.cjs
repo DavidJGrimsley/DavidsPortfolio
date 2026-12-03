@@ -242,6 +242,10 @@ const SORT_COLUMNS = [
   ['status', 'Status'],
 ];
 
+function expiryCell(iso) {
+  return iso ? timeCell(iso) : '<span class="muted">No expiry</span>';
+}
+
 function timeCell(iso) {
   return iso
     ? `<time datetime="${escapeHtml(iso)}" data-localize>${escapeHtml(iso.replace('T', ' ').replace(/\.\d+Z$/, ' UTC'))}</time>`
@@ -283,22 +287,25 @@ function renderDashboard({ stats, query, csrfToken }) {
     const marker = sort === key ? (dir === 'asc' ? ' ▲' : ' ▼') : '';
     const numeric = key === 'logins' || key === 'visits' ? ' class="num"' : '';
     return `<th scope="col"${numeric}><a href="${escapeHtml(link({ sort: key, dir: next }))}">${escapeHtml(label)}${marker}</a></th>`;
-  }).join('') + '<th scope="col">Actions</th>';
+  }).join('') + '<th scope="col">Expires</th><th scope="col">Message</th><th scope="col">Actions</th>';
 
   const body = rows.length
     ? rows
         .map(
-          (tester) => `<tr>
+          (tester) => `<tr data-tester-row data-tester-id="${tester.id}">
   <th scope="row">${escapeHtml(tester.name)}</th>
   <td class="num">${tester.logins}</td>
   <td class="num">${tester.visits}</td>
   <td>${timeCell(tester.lastLoginAt)}</td>
-  <td><span class="badge badge-${escapeHtml(tester.status)}">${escapeHtml(STATUS_LABELS[tester.status])}</span></td>
-  <td><button type="button" class="danger" data-delete-tester data-tester-id="${tester.id}" data-tester-name="${escapeHtml(tester.name)}">Delete</button></td>
+  <td data-cell="status"><span class="badge badge-${escapeHtml(tester.status)}">${escapeHtml(STATUS_LABELS[tester.status])}</span></td>
+  <td data-cell="expires">${expiryCell(tester.expiresAt)}</td>
+  <td data-cell="message">${tester.hasMessage ? 'Set' : '<span class="muted">None</span>'}</td>
+  <td class="row-actions"><button type="button" data-manage-tester data-tester-id="${tester.id}" data-tester-name="${escapeHtml(tester.name)}" data-tester-active="${tester.active === false ? '0' : '1'}" data-tester-status="${escapeHtml(tester.status)}" data-tester-expires="${escapeHtml(tester.expiresAt || '')}" data-tester-has-message="${tester.hasMessage ? '1' : '0'}" aria-label="Manage ${escapeHtml(tester.name)}">Manage</button>
+    <button type="button" class="danger" data-delete-tester data-tester-id="${tester.id}" data-tester-name="${escapeHtml(tester.name)}">Delete</button></td>
 </tr>`
         )
         .join('\n')
-    : '<tr><td colspan="6" class="muted">No testers match.</td></tr>';
+    : '<tr data-empty-row><td colspan="9" class="muted">No testers match.</td></tr>';
 
   const s = stats.summary;
   const access = stats.testerAccess || { enabled: false, pausedAt: null };
@@ -326,6 +333,44 @@ function renderDashboard({ stats, query, csrfToken }) {
     <button type="button" id="access-switch">${accessOn ? 'Turn tester access off' : 'Turn tester access on'}</button>
     <p id="access-feedback" class="meta" role="status"></p>
   </section>
+  <section id="code-reveal" class="admin-panel code-reveal" aria-labelledby="code-reveal-title" tabindex="-1" hidden>
+    <h2 id="code-reveal-title">Share this access code</h2>
+    <p id="code-reveal-context"></p>
+    <output id="code-reveal-value" class="code-value" aria-live="off"></output>
+    <p class="meta">This is the only time this code is shown. Only a keyed hash is stored, so it cannot be recovered later. Hide it once you have shared or saved it. If it is lost, rotate the code.</p>
+    <div class="panel-actions">
+      <button type="button" id="code-reveal-copy">Copy code</button>
+      <button type="button" id="code-reveal-done">I have saved it. Hide the code</button>
+    </div>
+    <p id="code-reveal-feedback" class="meta" role="status"></p>
+  </section>
+  <section id="create-panel" class="admin-panel" aria-labelledby="create-title">
+    <h2 id="create-title">Add a tester</h2>
+    <form id="create-form" novalidate autocomplete="off" data-csrf="${escapeHtml(csrfToken)}">
+      <div class="form-grid">
+        <div>
+          <label for="create-name">Name</label>
+          <input id="create-name" name="name" type="text" maxlength="100" autocomplete="off" required aria-describedby="create-name-hint">
+          <p id="create-name-hint" class="meta">1-100 characters. Names must be unique (case does not matter).</p>
+        </div>
+        <fieldset>
+          <legend>Access code</legend>
+          <label class="choice"><input type="radio" name="create-code-mode" value="generate" checked> Generate a 12-character code (recommended)</label>
+          <label class="choice"><input type="radio" name="create-code-mode" value="manual"> Choose the code</label>
+          <label for="create-code" class="visually-hidden">Chosen access code</label>
+          <input id="create-code" name="code" type="text" maxlength="64" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" disabled aria-describedby="create-code-hint">
+          <p id="create-code-hint" class="meta">Chosen codes are 5-32 letters or digits; spaces and hyphens are ignored. Short codes are easier to guess than generated ones.</p>
+        </fieldset>
+        <div>
+          <label for="create-expiry">Expires (optional)</label>
+          <input id="create-expiry" name="expiresAt" type="date" aria-describedby="create-expiry-hint">
+          <p id="create-expiry-hint" class="meta">Access ends at 23:59:59 UTC on that date. Leave empty for no expiry. The date cannot already be past.</p>
+        </div>
+      </div>
+      <button type="submit" id="create-submit">Create tester</button>
+      <p id="create-error" class="error" role="alert" hidden></p>
+    </form>
+  </section>
   <section class="tiles" aria-label="Summary">
     ${tile('Invited testers', s.totalTesters)}
     ${tile('Enabled testers', s.activeTesters)}
@@ -348,6 +393,59 @@ function renderDashboard({ stats, query, csrfToken }) {
     <input type="hidden" name="dir" value="${escapeHtml(dir)}">
     <button type="submit">Apply</button>
   </form>
+  <section id="manage-panel" class="admin-panel" aria-labelledby="manage-title" hidden>
+    <div class="panel-head">
+      <h2 id="manage-title" tabindex="-1">Manage tester</h2>
+      <button type="button" id="manage-close">Close</button>
+    </div>
+    <p id="manage-summary" class="meta"></p>
+    <p id="manage-error" class="error" role="alert" hidden></p>
+    <p id="manage-feedback" class="meta" role="status"></p>
+    <div class="manage-sections">
+      <section class="manage-section" aria-labelledby="manage-access-title">
+        <h3 id="manage-access-title">Access for this tester</h3>
+        <p id="manage-active-state"></p>
+        <p class="meta">Disabling blocks this tester's code and revokes their current sessions right away. Enabling lets the code work again, but revoked sessions are not restored; they sign in again with their code. A simulator preview a device already holds can keep running until the provider ends it. The global access switch above is separate.</p>
+        <button type="button" id="manage-active-toggle">Disable tester</button>
+      </section>
+      <section class="manage-section" aria-labelledby="manage-code-title">
+        <h3 id="manage-code-title">Rotate access code</h3>
+        <p class="meta">Rotating replaces the code. The old code stops working immediately and every session this tester has is revoked. The new code is shown once.</p>
+        <fieldset>
+          <legend class="visually-hidden">New code</legend>
+          <label class="choice"><input type="radio" name="manage-code-mode" value="generate" checked> Generate a new 12-character code</label>
+          <label class="choice"><input type="radio" name="manage-code-mode" value="manual"> Choose the new code</label>
+          <label for="manage-code" class="visually-hidden">Chosen new access code</label>
+          <input id="manage-code" type="text" maxlength="64" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" disabled>
+        </fieldset>
+        <button type="button" id="manage-rotate">Rotate code</button>
+        <div id="manage-rotate-confirm" class="confirm-box" hidden>
+          <p id="manage-rotate-question">Replace this tester's code? Their old code stops working and they are signed out everywhere.</p>
+          <button type="button" id="manage-rotate-yes" class="danger">Replace code and sign them out</button>
+          <button type="button" id="manage-rotate-no">Cancel</button>
+        </div>
+      </section>
+      <section class="manage-section" aria-labelledby="manage-expiry-title">
+        <h3 id="manage-expiry-title">Expiry</h3>
+        <p id="manage-expiry-current"></p>
+        <label for="manage-expiry">New expiry date</label>
+        <input id="manage-expiry" type="date" aria-describedby="manage-expiry-hint">
+        <p id="manage-expiry-hint" class="meta">Access ends at 23:59:59 UTC on that date. A past date expires the tester now. Sessions are not revoked: a session blocked only by an earlier expiry can resume if the expiry is extended or removed while that session's own time limit and idle window still allow it.</p>
+        <button type="button" id="manage-expiry-save">Save expiry</button>
+        <button type="button" id="manage-expiry-clear">Remove expiry</button>
+      </section>
+      <section class="manage-section" aria-labelledby="manage-message-title">
+        <h3 id="manage-message-title">Personal message</h3>
+        <p class="meta">Anyone who enters this tester's code sees this message on the access page before signing in or accepting the terms. It is not private. Plain text, up to 500 characters.</p>
+        <label for="manage-message">Message</label>
+        <textarea id="manage-message" rows="4" maxlength="500" disabled aria-describedby="manage-message-count manage-message-status"></textarea>
+        <p class="meta"><span id="manage-message-count">0 / 500</span> <span id="manage-message-status" role="status"></span></p>
+        <button type="button" id="manage-message-save" disabled>Save message</button>
+        <button type="button" id="manage-message-clear" disabled>Clear message</button>
+        <button type="button" id="manage-message-retry" hidden>Try loading again</button>
+      </section>
+    </div>
+  </section>
   <section id="delete-panel" hidden>
     <h2>Delete tester</h2>
     <p id="delete-copy">This permanently deletes this tester, their access code, personal message, sessions, agreement acceptances, and history. Shared settings and other testers stay. Type the tester name to confirm.</p>
@@ -364,7 +462,7 @@ ${body}
       </tbody>
     </table>
   </div>
-  <p class="meta">Generated <time datetime="${escapeHtml(stats.generatedAt)}" data-localize>${escapeHtml(stats.generatedAt)}</time>. Times are stored in UTC and shown in your local time zone. A visit is an authenticated opening of the prototype page; reloads within the visit gap and asset requests are not counted. Deleting a tester and the access switch are on this page. Creating testers, codes, expiry, and messages stays on the command line: <code>npm run isquared:beta -- help</code>.</p>
+  <p class="meta">Generated <time datetime="${escapeHtml(stats.generatedAt)}" data-localize>${escapeHtml(stats.generatedAt)}</time>. Times are stored in UTC and shown in your local time zone. A visit is an authenticated opening of the prototype page; reloads within the visit gap and asset requests are not counted. Everyday administration is on this page: adding testers, rotating codes, enabling or disabling one tester, expiry, personal messages, deleting a tester, and the access switch. Server tasks such as admin password hashes, rate-limit unlocks, cleanup, and detailed history stay on the command line: <code>npm run isquared:beta -- help</code>.</p>
 </main>`,
   });
 }

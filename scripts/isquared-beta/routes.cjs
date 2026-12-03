@@ -5,6 +5,7 @@ const pages = require('./pages.cjs');
 const { BetaError } = require('./service.cjs');
 const {
   clientAddress,
+  formatCode,
   hashToken,
   isSameOriginRequest,
   newToken,
@@ -35,12 +36,30 @@ const RESERVED_DOCUMENTS = new Map([
   [PROTOTYPE_PATH.toLowerCase(), PROTOTYPE_PATH],
 ]);
 const jsonParser = express.json({ limit: '2kb', strict: true, type: () => true });
+// Only the admin message route accepts more: 500 UTF-16 units written as \uXXXX escapes are
+// 3000 bytes before the JSON wrapper, which the shared 2kb limit would reject.
+const messageJsonParser = express.json({ limit: '4kb', strict: true, type: () => true });
+const TESTER_ID_QUERY = /^[1-9]\d{0,15}$/;
+const MAX_EXPIRY_INPUT = 64;
 
-function parseJsonBody(req, res) {
+function parseJsonBody(req, res, parser = jsonParser) {
   return new Promise((resolve, reject) => {
-    jsonParser(req, res, (error) => (error ? reject(error) : resolve(req.body)));
+    parser(req, res, (error) => (error ? reject(error) : resolve(req.body)));
   });
 }
+
+const isTesterId = (value) => Number.isSafeInteger(value) && value > 0;
+
+// Service error codes the admin API reports with the service's own (code-free) wording.
+const ADMIN_ERROR_STATUS = {
+  bad_name: 400,
+  bad_code: 400,
+  bad_expiry: 400,
+  bad_message: 400,
+  duplicate_name: 409,
+  duplicate_code: 409,
+  same_code: 409,
+};
 
 function createBetaRouter({ service, simulatorService, config, logger = console }) {
   const prefix = config.secureCookies ? '__Secure-' : '';
@@ -94,7 +113,7 @@ function createBetaRouter({ service, simulatorService, config, logger = console 
   }
 
   /** CSRF gate for every state-changing route. Returns the parsed JSON body or null (response sent). */
-  async function guardStateChange(req, res) {
+  async function guardStateChange(req, res, parser = jsonParser) {
     if (!isSameOriginRequest(req, config.siteOrigin)) {
       sendJson(res, 403, { error: 'forbidden' });
       return null;
@@ -110,7 +129,7 @@ function createBetaRouter({ service, simulatorService, config, logger = console 
       return null;
     }
     try {
-      const body = await parseJsonBody(req, res);
+      const body = await parseJsonBody(req, res, parser);
       if (!body || typeof body !== 'object' || Array.isArray(body)) {
         sendJson(res, 400, { error: 'bad_request' });
         return null;
@@ -120,6 +139,21 @@ function createBetaRouter({ service, simulatorService, config, logger = console 
       sendJson(res, 400, { error: 'bad_request' });
       return null;
     }
+  }
+
+  /** Same-origin and CSRF-header check for admin reads that return private data. */
+  function guardPrivateRead(req, res) {
+    if (!isSameOriginRequest(req, config.siteOrigin)) {
+      sendJson(res, 403, { error: 'forbidden' });
+      return false;
+    }
+    const cookieToken = cookiesOf(req)[names.csrf];
+    const headerToken = req.headers['x-csrf-token'];
+    if (!cookieToken || !CSRF_VALUE.test(cookieToken) || typeof headerToken !== 'string' || !safeEqual(cookieToken, headerToken)) {
+      sendJson(res, 403, { error: 'forbidden' });
+      return false;
+    }
+    return true;
   }
 
   function isBusy(error) {
@@ -145,8 +179,48 @@ function createBetaRouter({ service, simulatorService, config, logger = console 
     if (error instanceof BetaError && error.code === 'bad_input') {
       return sendJson(res, 400, { error: 'bad_request' });
     }
+    if (error instanceof BetaError && error.code === 'code_generation_failed') {
+      return sendJson(res, 503, { error: 'busy', message: 'Could not generate an unused code. Nothing changed. Try again.' });
+    }
+    if (error instanceof BetaError && Object.hasOwn(ADMIN_ERROR_STATUS, error.code)) {
+      return sendJson(res, ADMIN_ERROR_STATUS[error.code], { error: error.code, message: error.message });
+    }
     logger.error(`[isquared-beta] admin change failed: ${error && error.name}`);
     return sendJson(res, 500, { error: 'server_error' });
+  }
+
+  function badField(res, error, message) {
+    return sendJson(res, 400, { error, message });
+  }
+
+  /**
+   * Explicit code choice: the service treats an empty code as "generate", so the admin API
+   * requires codeMode and never lets a blank manual code fall through to generation.
+   */
+  function readCodeChoice(body) {
+    if (body.codeMode === 'generate') {
+      if (body.code !== undefined && body.code !== null) {
+        return { error: 'Choose either a generated code or your own code, not both.' };
+      }
+      return { code: undefined };
+    }
+    if (body.codeMode === 'manual') {
+      if (typeof body.code !== 'string' || body.code.trim() === '') {
+        return { error: 'Enter the access code you want to use.' };
+      }
+      return { code: body.code };
+    }
+    return { error: 'Choose whether to generate a code or enter your own.' };
+  }
+
+  function isExpiryInput(value) {
+    return value === null || (typeof value === 'string' && value.length <= MAX_EXPIRY_INPUT);
+  }
+
+  function sendCodeResult(res, payload) {
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('Pragma', 'no-cache');
+    return sendJson(res, 200, payload);
   }
 
   function methodNotAllowed(res, allow) {
@@ -534,6 +608,115 @@ function createBetaRouter({ service, simulatorService, config, logger = console 
         });
       } catch (error) {
         return sendAdminFailure(res, error, 'The database is busy. Nothing was deleted.');
+      }
+    }
+
+    if (route === '/admin/api/testers/create') {
+      if (req.method !== 'POST') return methodNotAllowed(res, 'POST');
+      const body = await guardStateChange(req, res);
+      if (!body) return undefined;
+      if (!adminSessionOf(req)) return sendJson(res, 401, { error: 'unauthorized' });
+      if (typeof body.name !== 'string') return badField(res, 'bad_name', 'Enter a tester name.');
+      const choice = readCodeChoice(body);
+      if (choice.error) return badField(res, 'bad_code', choice.error);
+      const expiresAt = body.expiresAt === undefined ? null : body.expiresAt;
+      if (!isExpiryInput(expiresAt)) return badField(res, 'bad_expiry', 'Enter the expiry as a date, or leave it empty.');
+      try {
+        const result = service.createTester({ name: body.name, code: choice.code, expiresAt });
+        return sendCodeResult(res, {
+          tester: service.adminTesterView(result.tester),
+          code: formatCode(result.code),
+          generated: result.generated,
+        });
+      } catch (error) {
+        return sendAdminFailure(res, error, 'The database is busy. No tester was created.');
+      }
+    }
+
+    if (route === '/admin/api/testers/rotate-code') {
+      if (req.method !== 'POST') return methodNotAllowed(res, 'POST');
+      const body = await guardStateChange(req, res);
+      if (!body) return undefined;
+      if (!adminSessionOf(req)) return sendJson(res, 401, { error: 'unauthorized' });
+      if (!isTesterId(body.testerId)) return sendJson(res, 400, { error: 'bad_request' });
+      const choice = readCodeChoice(body);
+      if (choice.error) return badField(res, 'bad_code', choice.error);
+      try {
+        const result = service.rotateCode(body.testerId, choice.code);
+        return sendCodeResult(res, {
+          tester: service.adminTesterView(result.tester),
+          code: formatCode(result.code),
+          generated: result.generated,
+          revokedSessions: result.revokedSessions,
+        });
+      } catch (error) {
+        return sendAdminFailure(res, error, 'The database is busy. The code did not change.');
+      }
+    }
+
+    if (route === '/admin/api/testers/active') {
+      if (req.method !== 'POST') return methodNotAllowed(res, 'POST');
+      const body = await guardStateChange(req, res);
+      if (!body) return undefined;
+      if (!adminSessionOf(req)) return sendJson(res, 401, { error: 'unauthorized' });
+      if (!isTesterId(body.testerId) || typeof body.active !== 'boolean') return sendJson(res, 400, { error: 'bad_request' });
+      try {
+        const result = service.setActive(body.testerId, body.active);
+        return sendJson(res, 200, {
+          tester: service.adminTesterView(result.tester),
+          revokedSessions: result.revokedSessions,
+        });
+      } catch (error) {
+        return sendAdminFailure(res, error, 'The database is busy. Access for this tester did not change.');
+      }
+    }
+
+    if (route === '/admin/api/testers/expiry') {
+      if (req.method !== 'POST') return methodNotAllowed(res, 'POST');
+      const body = await guardStateChange(req, res);
+      if (!body) return undefined;
+      if (!adminSessionOf(req)) return sendJson(res, 401, { error: 'unauthorized' });
+      if (!isTesterId(body.testerId)) return sendJson(res, 400, { error: 'bad_request' });
+      if (body.expiresAt === undefined || !isExpiryInput(body.expiresAt)) {
+        return badField(res, 'bad_expiry', 'Enter the expiry as a date, or remove it.');
+      }
+      try {
+        const tester = service.setExpiry(body.testerId, body.expiresAt);
+        return sendJson(res, 200, { tester: service.adminTesterView(tester) });
+      } catch (error) {
+        return sendAdminFailure(res, error, 'The database is busy. The expiry did not change.');
+      }
+    }
+
+    if (route === '/admin/api/testers/message') {
+      if (req.method === 'GET') {
+        // On-demand read of one tester's message: admin session, same origin, CSRF header, no-store.
+        res.setHeader('Cache-Control', 'private, no-store');
+        res.setHeader('Pragma', 'no-cache');
+        if (!guardPrivateRead(req, res)) return undefined;
+        if (!adminSessionOf(req)) return sendJson(res, 401, { error: 'unauthorized' });
+        const raw = req.query.testerId;
+        if (typeof raw !== 'string' || !TESTER_ID_QUERY.test(raw) || !isTesterId(Number(raw))) {
+          return sendJson(res, 400, { error: 'bad_request' });
+        }
+        try {
+          return sendJson(res, 200, { message: service.getTesterMessage(Number(raw)) });
+        } catch (error) {
+          return sendAdminFailure(res, error, 'The database is busy. Try again.');
+        }
+      }
+      if (req.method !== 'POST') return methodNotAllowed(res, 'GET, POST');
+      const body = await guardStateChange(req, res, messageJsonParser);
+      if (!body) return undefined;
+      if (!adminSessionOf(req)) return sendJson(res, 401, { error: 'unauthorized' });
+      if (!isTesterId(body.testerId)) return sendJson(res, 400, { error: 'bad_request' });
+      if (typeof body.message !== 'string') return badField(res, 'bad_message', 'Messages must be plain text of at most 500 characters.');
+      try {
+        const tester = service.setMessage(body.testerId, body.message);
+        // The text is not echoed back; the dashboard already has what it sent.
+        return sendJson(res, 200, { tester: service.adminTesterView(tester) });
+      } catch (error) {
+        return sendAdminFailure(res, error, 'The database is busy. The message did not change.');
       }
     }
 
