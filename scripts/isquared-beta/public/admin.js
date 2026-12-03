@@ -97,6 +97,8 @@
     feedback: byId('code-reveal-feedback'),
   };
   var shownCode = null;
+  // Creation and rotation share one reveal, so only one may issue a code at a time.
+  var codePending = false;
   var revealReturnFocus = null;
 
   function codeShowing() {
@@ -420,6 +422,10 @@
         showCreateError('Hide the code shown above before creating another tester.');
         return;
       }
+      if (codePending) {
+        showCreateError('Wait for the current code request to finish before creating another tester.');
+        return;
+      }
       if (!createName.value.trim()) {
         showCreateError('Enter a tester name.');
         createName.focus();
@@ -436,10 +442,12 @@
         body.code = createCode.value;
       }
       createBusy = true;
+      codePending = true;
       createSubmit.disabled = true;
       request('POST', '/testers/create', body)
         .then(function (result) {
           createBusy = false;
+          codePending = false;
           createSubmit.disabled = false;
           if (result.status === 401) {
             sessionExpired(showCreateError);
@@ -467,6 +475,7 @@
         })
         .catch(function () {
           createBusy = false;
+          codePending = false;
           createSubmit.disabled = false;
           showCreateError(
             'Could not reach the server. Refresh to check whether the tester was created. If it was, rotate their code to get one you can share.'
@@ -663,6 +672,12 @@
   /** Runs one change for the open tester. Row updates always apply; panel updates only if still open. */
   function manageAction(path, body, fallback, onSuccess) {
     if (!target || manageBusy) return;
+    var issuesCode = path === '/testers/rotate-code';
+    if (issuesCode && codePending) {
+      showManageError('Wait for the current code request to finish before rotating a code.');
+      return;
+    }
+    if (issuesCode) codePending = true;
     var id = target.id;
     var name = target.name;
     manageBusy = true;
@@ -676,6 +691,7 @@
     request('POST', path, body)
       .then(function (result) {
         manageBusy = false;
+        if (issuesCode) codePending = false;
         syncManageButtons();
         if (result.status === 401) {
           sessionExpired(report);
@@ -703,6 +719,7 @@
       })
       .catch(function () {
         manageBusy = false;
+        if (issuesCode) codePending = false;
         syncManageButtons();
         report('Could not reach the server. Refresh to check whether the change was applied.');
       });
@@ -751,6 +768,10 @@
       showManageError('');
       if (codeShowing()) {
         showManageError('Hide the code shown above before rotating a code.');
+        return;
+      }
+      if (codePending) {
+        showManageError('Wait for the current code request to finish before rotating a code.');
         return;
       }
       if (!rotateBody()) {

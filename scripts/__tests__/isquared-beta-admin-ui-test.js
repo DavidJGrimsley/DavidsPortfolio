@@ -353,6 +353,81 @@ describe('iSquared admin dashboard: tester management controls', () => {
     expect($('manage-feedback').textContent).toContain('Earlier sessions stay revoked');
   });
 
+  it('blocks creation while rotation is pending and preserves the rotated code until dismissed', async () => {
+    start();
+    document.querySelector('[data-manage-tester][data-tester-id="1"]').click();
+    calls[0].respond(200, { message: null });
+    await flush();
+    $('manage-rotate').click();
+    $('manage-rotate-yes').click();
+
+    $('create-name').value = 'Later Visitor';
+    submitCreate();
+    expect(window.fetch).toHaveBeenCalledTimes(2);
+    expect($('create-error').textContent).toContain('Wait');
+    calls[1].respond(200, { tester: view(), code: 'ROTATED-CODE', revokedSessions: 1 });
+    await flush();
+    submitCreate();
+    expect(window.fetch).toHaveBeenCalledTimes(2);
+    expect($('code-reveal-value').textContent).toBe('ROTATED-CODE');
+
+    $('code-reveal-done').click();
+    submitCreate();
+    expect(calls[2].url).toBe('/iSquared/admin/api/testers/create');
+    calls[2].respond(200, { tester: view({ id: 3, name: 'Later Visitor' }), code: 'CREATED-CODE' });
+    await flush();
+    expect($('code-reveal-value').textContent).toBe('CREATED-CODE');
+  });
+
+  it('blocks an already-confirmed rotation while creation is pending', async () => {
+    start();
+    document.querySelector('[data-manage-tester][data-tester-id="1"]').click();
+    calls[0].respond(200, { message: null });
+    await flush();
+    $('manage-rotate').click();
+    $('create-name').value = 'New Visitor';
+    submitCreate();
+    $('manage-rotate-yes').click();
+    expect(window.fetch).toHaveBeenCalledTimes(2);
+    expect($('manage-error').textContent).toContain('Wait');
+
+    calls[1].respond(200, { tester: view({ id: 3, name: 'New Visitor' }), code: 'CREATED-CODE' });
+    await flush();
+    $('manage-rotate-yes').click();
+    expect(window.fetch).toHaveBeenCalledTimes(2);
+    expect($('code-reveal-value').textContent).toBe('CREATED-CODE');
+    $('code-reveal-done').click();
+    $('manage-rotate-yes').click();
+    expect(calls[2].url).toBe('/iSquared/admin/api/testers/rotate-code');
+    calls[2].respond(200, { tester: view(), code: 'ROTATED-CODE', revokedSessions: 0 });
+    await flush();
+    expect($('code-reveal-value').textContent).toBe('ROTATED-CODE');
+  });
+
+  it.each(['server', 'network'])('releases the shared code-action guard after a %s failure', async (failure) => {
+    start();
+    document.querySelector('[data-manage-tester][data-tester-id="1"]').click();
+    calls[0].respond(200, { message: null });
+    await flush();
+    $('create-name').value = 'Retry Visitor';
+    submitCreate();
+    if (failure === 'server') calls[1].respond(503, { error: 'busy' });
+    else calls[1].fail();
+    await flush();
+
+    $('manage-rotate').click();
+    $('manage-rotate-yes').click();
+    expect(calls[2].url).toBe('/iSquared/admin/api/testers/rotate-code');
+    if (failure === 'server') calls[2].respond(503, { error: 'busy' });
+    else calls[2].fail();
+    await flush();
+    submitCreate();
+    expect(calls[3].url).toBe('/iSquared/admin/api/testers/create');
+    calls[3].respond(200, { tester: view({ id: 3, name: 'Retry Visitor' }), code: 'RETRY-CODE' });
+    await flush();
+    expect($('code-reveal-value').textContent).toBe('RETRY-CODE');
+  });
+
   it('sets and removes expiry and reports server errors for the open tester', async () => {
     start();
     document.querySelector('[data-manage-tester][data-tester-id="1"]').click();
