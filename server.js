@@ -12,6 +12,7 @@ const { loadFirstEnvFile } = require('./scripts/env-loader.cjs');
 const { assertSsrBuild } = require('./scripts/assert-ssr-build.cjs');
 const { registerWebPreview } = require('./scripts/web-preview-lease.cjs');
 const { createIsquaredBeta } = require('./scripts/isquared-beta/index.cjs');
+const { createIsquaredRedirect } = require('./scripts/isquared-redirect.cjs');
 
 const loadedEnv = loadFirstEnvFile({ cwd: __dirname, prefix: '[startup]' });
 
@@ -243,6 +244,15 @@ app.use((req, res, next) => {
 
   next();
 });
+
+// Optional redirect of /iSquared (any case, any subpath, including /admin and /api)
+// to the public prototype. Off unless ISQUARED_REDIRECT is "true" or "1".
+// Mounted before the private beta so those paths never reach the gate. The beta
+// router, database, and admin stay in place; unsetting the flag restores today.
+const isquaredRedirect = createIsquaredRedirect();
+if (isquaredRedirect) {
+  app.use(isquaredRedirect);
+}
 
 // iSquared private beta: access-code login, sessions, usage tracking and the authenticated
 // prototype files. Mounted before static serving so nothing under /iSquared can bypass it.
