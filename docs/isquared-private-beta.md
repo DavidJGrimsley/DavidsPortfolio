@@ -111,6 +111,10 @@ Configure these in the env file the server actually loads, or in the Plesk Node.
 | `ISQUARED_MESSAGE_IP_ATTEMPTS` | No | `20` | Personal-message lookups per IP in 15 minutes. |
 | `ISQUARED_MESSAGE_GLOBAL_ATTEMPTS` | No | `300` | Personal-message lookups globally in 60 minutes. |
 | `ISQUARED_BETA_INSECURE_COOKIES`| No | `0` | Set to `1` only during local HTTP development if `NODE_ENV=production`. |
+| `ISQUARED_REDIRECT` | No | *unset (off)* | When `true` or `1`, `server.js` redirects every request whose first path segment is `iSquared` (any case, any subpath, including `/iSquared/admin` and `/iSquared/api`) to `https://isquared.dev/prototype/` before this beta router runs. Any other value, including unset, leaves those paths on the beta gate. |
+| `ISQUARED_REDIRECT_STATUS` | No | `302` | HTTP status used when `ISQUARED_REDIRECT` is on. Set to `301` for a permanent redirect without a code change. Other values fall back to `302`. |
+
+`ISQUARED_REDIRECT` does not retire the private beta. The access-code gate, admin dashboard, SQLite database, and the other variables in this table stay in place. Turning the flag off restores the current `/iSquared` behavior.
 
 ### Generating Secrets
 
