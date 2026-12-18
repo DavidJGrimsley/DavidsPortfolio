@@ -1,5 +1,5 @@
-import type { APIPortfolio, Portfolio, RegistryResponse, RegistryServer } from '@/types/registry';
-import { MCP_FALLBACK_PORTFOLIOS } from '@/data/mcpFallbackPortfolios';
+import type { APIPortfolio, MCPPortfolio, MCPPrompt, MCPResource, Portfolio, RegistryResponse, RegistryServer } from '@/types/registry';
+import { getMcpFallbackPortfolio, MCP_FALLBACK_PORTFOLIOS } from '@/data/mcpFallbackPortfolios';
 import { loadServerRuntimeEnv } from '@/server/runtime-env';
 import { resolveRequestOrigin } from '@/server/request-origin';
 
@@ -277,12 +277,95 @@ function decorateQuantumPortfolio(portfolio: APIPortfolio, origin: string | null
   };
 }
 
-function normalizePortfolio(portfolio: Portfolio, server: RegistryServer, origin: string | null): Portfolio {
-  if ('api' in portfolio && (isQuantumServer(server) || QUANTUM_LEGACY_IDS.has(portfolio.api.id))) {
-    return decorateQuantumPortfolio(portfolio, origin);
+type McpMetadataHeader = Partial<MCPPortfolio['mcp']> & { githubRepoUrl?: string };
+type McpMetadataDocument = Omit<MCPPortfolio, 'mcp' | 'resources' | 'prompts'> & {
+  mcp?: McpMetadataHeader;
+  server?: McpMetadataHeader;
+  resources?: (Partial<MCPResource> & { id?: string })[];
+  prompts?: (MCPPrompt & { args?: string[] })[];
+};
+
+function normalizeMcpPortfolio(portfolio: McpMetadataDocument, server: RegistryServer): MCPPortfolio {
+  const header = portfolio.mcp ?? portfolio.server;
+  if (!header || header.id !== server.id) {
+    throw new Error(`Invalid MCP portfolio for ${server.id}`);
   }
 
+  const fallback = getMcpFallbackPortfolio(server.id).mcp;
+  const endpoint = portfolio.endpoints?.find((item) => item.id === 'mcp-endpoint');
+  return {
+    ...portfolio,
+    mcp: {
+      ...fallback,
+      ...header,
+      id: server.id,
+      name: header.name || server.id,
+      version: header.version || fallback.version,
+      repoUrl: header.repoUrl ?? header.githubRepoUrl ?? fallback.repoUrl,
+      mcpEndpointUrl: header.mcpEndpointUrl ?? endpoint?.url,
+      transport: header.transport ?? endpoint?.transport ?? fallback.transport,
+      status: header.status ?? 'offline',
+    },
+    resources: portfolio.resources?.map((resource) => ({
+      ...resource,
+      name: resource.name ?? resource.id ?? resource.fileName ?? resource.uri ?? '',
+    })),
+    prompts: portfolio.prompts?.map((prompt) => ({
+      ...prompt,
+      arguments: prompt.arguments ?? prompt.args?.map((name) => ({ name })),
+    })),
+  };
+}
+
+function normalizePortfolio(
+  portfolio: Portfolio | McpMetadataDocument,
+  server: RegistryServer,
+  origin: string | null
+): Portfolio {
+  if (server.type === 'mcp') {
+    return normalizeMcpPortfolio(portfolio as McpMetadataDocument, server);
+  }
+
+  if (!('api' in portfolio) || !portfolio.api || !Array.isArray(portfolio.endpoints)) {
+    throw new Error(`Invalid API portfolio for ${server.id}`);
+  }
+  if (isQuantumServer(server) || QUANTUM_LEGACY_IDS.has(portfolio.api.id)) {
+    return decorateQuantumPortfolio(portfolio, origin);
+  }
   return portfolio;
+}
+
+function markFallbackStatus(portfolio: Portfolio): Portfolio {
+  if ('api' in portfolio) {
+    return { ...portfolio, api: { ...portfolio.api, status: 'offline' } };
+  }
+  return { ...portfolio, mcp: { ...portfolio.mcp, status: 'offline' } };
+}
+
+async function readMcpHealthStatus(portfolio: MCPPortfolio, portfolioUrl: string) {
+  const health = portfolio.endpoints?.find((endpoint) => endpoint.id === 'health');
+  if (!health) return portfolio.mcp.status;
+
+  try {
+    const source = new URL(portfolioUrl);
+    const url = new URL(health.url, source);
+    if (url.origin !== source.origin || url.username || url.password) {
+      return 'offline';
+    }
+    const response = await fetch(url.href, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      cache: 'no-store',
+      redirect: 'error',
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!response.ok) return 'offline';
+    const body = await response.json();
+    const healthy = ['ok', 'active', 'healthy', 'live'].includes(String(body?.status ?? '').toLowerCase());
+    return healthy ? 'active' : 'offline';
+  } catch {
+    return 'offline';
+  }
 }
 
 export function OPTIONS() {
@@ -348,6 +431,9 @@ export async function GET(request: Request, { id }: { id: string }) {
     }
 
     const portfolio: Portfolio = normalizePortfolio(await finalResponse.json(), server, origin);
+    if ('mcp' in portfolio) {
+      portfolio.mcp.status = await readMcpHealthStatus(portfolio, portfolioUrl);
+    }
     const registryEntry = normalizeRegistryServer(server, origin);
 
     return Response.json(
@@ -363,10 +449,11 @@ export async function GET(request: Request, { id }: { id: string }) {
       { headers: corsHeaders }
     );
   } catch (error) {
-    const fallbackPortfolio = FALLBACK_PORTFOLIOS[routeId];
     const fallbackServer = FALLBACK_REGISTRY.find(
       (candidate) => normalizeRouteId(candidate.id) === routeId
     );
+    const fallbackPortfolio = FALLBACK_PORTFOLIOS[routeId] ??
+      (fallbackServer?.type === 'mcp' ? getMcpFallbackPortfolio(routeId) : undefined);
 
     if (fallbackPortfolio && fallbackServer) {
       console.warn(`[API /portfolio/${id}] Upstream fetch failed (${error instanceof Error ? error.message : error}); using fallback portfolio data.`);
@@ -375,7 +462,7 @@ export async function GET(request: Request, { id }: { id: string }) {
         {
           success: true,
           data: {
-            portfolio: normalizePortfolio(fallbackPortfolio, registryEntry, origin),
+            portfolio: markFallbackStatus(normalizePortfolio(fallbackPortfolio, registryEntry, origin)),
             registryEntry,
           },
           fetchedAt: new Date().toISOString(),

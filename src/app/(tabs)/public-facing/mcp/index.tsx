@@ -66,7 +66,7 @@ function buildFallbackServerCard(server: { id: string; icon?: string }): MCPCard
     version: mcpInfo.version || '1.0.0',
     icon: mcpInfo.icon ?? server.icon ?? '',
     description: mcpInfo.description ?? '',
-    status: mcpInfo.status || 'active',
+    status: 'offline',
     featured: mcpInfo.featured ?? false,
     tags: mcpInfo.tags ?? [],
     resources: portfolio.resources?.length ?? 0,
@@ -112,7 +112,7 @@ export async function loader(
         });
         if (!portfolioRes.ok) {
           console.warn(`Portfolio fetch failed for ${server.id}`);
-          return null;
+          return buildFallbackServerCard({ id: server.id });
         }
         const portfolioResponse = await portfolioRes.json();
         const portfolio: MCPPortfolio = portfolioResponse?.data?.portfolio ?? portfolioResponse;
@@ -120,7 +120,7 @@ export async function loader(
 
         if (!portfolio || !mcpInfo) {
           console.warn(`Invalid portfolio structure for ${server.id}`);
-          return null;
+          return buildFallbackServerCard({ id: server.id });
         }
 
         return {
@@ -129,7 +129,7 @@ export async function loader(
           version: mcpInfo.version || '1.0.0',
           icon: mcpInfo.icon ?? '',
           description: mcpInfo.description ?? '',
-          status: mcpInfo.status || 'active',
+          status: portfolioResponse.source === 'fallback' ? 'offline' : mcpInfo.status || 'active',
           featured: mcpInfo.featured ?? false,
           tags: mcpInfo.tags ?? [],
           resources: portfolio.resources?.length ?? 0,

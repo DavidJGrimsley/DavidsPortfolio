@@ -37,6 +37,8 @@ function createIsquaredRedirect(env = process.env) {
       next();
       return;
     }
+    // Temporary redirects should remain reversible in the browser.
+    if (status === 302) res.setHeader('Cache-Control', 'no-store');
     res.redirect(status, ISQUARED_PROTOTYPE_URL);
   };
 }

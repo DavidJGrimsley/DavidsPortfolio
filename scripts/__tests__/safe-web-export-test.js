@@ -1,5 +1,5 @@
 /** @jest-environment node */
-const { spawn } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -36,6 +36,47 @@ it('publishes only after a complete export validates', async () => {
     expect(fs.readFileSync(path.join(stage, 'preview.txt'), 'utf8')).toBe('new preview');
   });
   expect(fs.readFileSync(path.join(root, 'dist', 'preview.txt'), 'utf8')).toBe('new preview');
+});
+
+it('publishes the generated sitemap and every build marker with the staged web output', async () => {
+  const jsonDir = path.join(root, 'src', 'constants', 'json');
+  fs.mkdirSync(jsonDir, { recursive: true });
+  fs.writeFileSync(path.join(jsonDir, 'quantum-integration-docs.json'), '{"docs": []}');
+  fs.writeFileSync(path.join(jsonDir, 'pieces.json'), '{}');
+  const expectedSha = '1234567890abcdef1234567890abcdef12345678';
+  const markerNames = [
+    '__djsportfolio_build.txt',
+    '__djsportfolio_build.json',
+    '__djsportfolio_build.js',
+    'sitemap.xml',
+  ];
+
+  await safeWebExport(root, async stage => {
+    fs.mkdirSync(path.join(stage, 'client'));
+  }, async stage => {
+    for (const script of ['generate-sitemap.mjs', 'write-build-marker.mjs']) {
+      execFileSync(process.execPath, [path.resolve(__dirname, '..', script), stage], {
+        cwd: root,
+        env: {
+          ...process.env,
+          DEPLOY_COMMIT_SHA: expectedSha,
+          EXPO_PUBLIC_SITE_ORIGIN: 'https://example.test',
+        },
+      });
+    }
+    expect(fs.readFileSync(path.join(root, 'dist', 'preview.txt'), 'utf8')).toBe('previous preview');
+    for (const name of markerNames) {
+      expect(fs.existsSync(path.join(stage, 'client', name))).toBe(true);
+      expect(fs.existsSync(path.join(root, 'dist', 'client', name))).toBe(false);
+    }
+  });
+
+  for (const name of markerNames) {
+    expect(fs.statSync(path.join(root, 'dist', 'client', name)).size).toBeGreaterThan(0);
+  }
+  const metadata = JSON.parse(fs.readFileSync(path.join(root, 'dist', 'client', markerNames[1]), 'utf8'));
+  expect(metadata.sha).toBe(expectedSha);
+  expect(fs.readFileSync(path.join(root, 'dist', 'client', markerNames[0]), 'utf8')).toBe(expectedSha + '\n');
 });
 
 it('rejects an overlapping export without damaging the active build', async () => {

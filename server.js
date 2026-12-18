@@ -2,6 +2,7 @@
 
 const path = require('path');
 const fs = require('node:fs');
+const { AsyncLocalStorage } = require('node:async_hooks');
 const { Readable } = require('stream');
 const { pipeline } = require('stream/promises');
 const express = require('express');
@@ -13,6 +14,9 @@ const { assertSsrBuild } = require('./scripts/assert-ssr-build.cjs');
 const { registerWebPreview } = require('./scripts/web-preview-lease.cjs');
 const { createIsquaredBeta } = require('./scripts/isquared-beta/index.cjs');
 const { createIsquaredRedirect } = require('./scripts/isquared-redirect.cjs');
+const {
+  LOADER_ROUTES, createBuiltApiDispatcher, createPublicFacingLoaderFetch, findLoader, loadResponse,
+} = require('./scripts/public-facing-loader-dispatch.cjs');
 
 const loadedEnv = loadFirstEnvFile({ cwd: __dirname, prefix: '[startup]' });
 
@@ -23,24 +27,8 @@ const BUILD_METADATA_PATH = path.join(CLIENT_BUILD_DIR, '__djsportfolio_build.js
 const SERVICE_WORKER_PATH = path.join(CLIENT_BUILD_DIR, 'sw.js');
 const port = process.env.PORT || 3000;
 
-// Expo SDK 57 uses relative loader URLs during Node SSR. Resolve those
-// requests against this server's loopback origin so dynamic pages can render.
 const nodeFetch = globalThis.fetch.bind(globalThis);
-globalThis.fetch = (input, init) => {
-  if (typeof input === 'string' && input.startsWith('/_expo/loaders/')) {
-    const headers = new Headers(init?.headers);
-    const siteOrigin = parseOriginValue(
-      process.env.EXPO_PUBLIC_SITE_ORIGIN || process.env.EXPO_PUBLIC_SITE_URL
-    );
-    if (siteOrigin) {
-      const siteUrl = new URL(siteOrigin);
-      headers.set('X-Forwarded-Host', siteUrl.host);
-      headers.set('X-Forwarded-Proto', siteUrl.protocol.slice(0, -1));
-    }
-    return nodeFetch(new URL(input, `http://127.0.0.1:${port}`), { ...init, headers });
-  }
-  return nodeFetch(input, init);
-};
+const requestOrigin = new AsyncLocalStorage();
 
 const app = express();
 const PUBLIC_RUNTIME_ENV_KEYS = [
@@ -234,6 +222,7 @@ app.set('trust proxy', true);
 app.use(compression());
 app.disable('x-powered-by');
 app.use(morgan('tiny'));
+app.use((req, _res, next) => requestOrigin.run(getRequestOrigin(req), next));
 assertHostedRuntimeEnvHealth();
 
 app.use((req, res, next) => {
@@ -275,8 +264,10 @@ function assertBuildArtifact(filePath, description) {
 assertBuildArtifact(CLIENT_BUILD_DIR, 'Client build directory');
 assertBuildArtifact(SERVER_BUILD_DIR, 'Server build directory');
 assertBuildArtifact(ROUTES_MANIFEST_PATH, 'Generated Expo routes manifest');
-assertBuildArtifact(BUILD_METADATA_PATH, 'Build metadata');
 assertSsrBuild(SERVER_BUILD_DIR);
+if (!fs.existsSync(BUILD_METADATA_PATH)) {
+  console.error('[startup] Build metadata is missing; deployment verification will fail until a complete build is published.');
+}
 
 function normalizeRemoteAddress(address) {
   const normalized = String(address || '').toLowerCase();
@@ -478,7 +469,7 @@ async function buildApiIndexLoaderPayload(origin) {
           return null;
         }
 
-        return {
+        const card = {
           id: api.id || server.id,
           name: api.name,
           version: api.version,
@@ -493,6 +484,7 @@ async function buildApiIndexLoaderPayload(origin) {
           uptime: api.uptime,
           endpoints: Array.isArray(portfolio?.endpoints) ? portfolio.endpoints.length : 0,
         };
+        return { card, fromCache: wrapped?.source === 'fallback' };
       } catch {
         return null;
       }
@@ -500,8 +492,8 @@ async function buildApiIndexLoaderPayload(origin) {
   );
 
   return {
-    apis: apiCards.filter(Boolean),
-    fromCache: false,
+    apis: apiCards.flatMap((result) => result ? [result.card] : []),
+    fromCache: apiCards.length === 0 || apiCards.some((result) => !result || result.fromCache),
     loadedAt: new Date().toISOString(),
     method: 'data-loader',
   };
@@ -737,7 +729,12 @@ app.get('/__djsportfolio_css__', (_req, res) => {
 app.get('/__djsportfolio_build.json', (_req, res) => {
   res.type('application/json');
   res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-  res.send(fs.readFileSync(BUILD_METADATA_PATH, 'utf8'));
+  try {
+    res.send(fs.readFileSync(BUILD_METADATA_PATH, 'utf8'));
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    res.status(503).json({ error: 'build_metadata_unavailable' });
+  }
 });
 
 app.get('/sw.js', (_req, res) => {
@@ -858,46 +855,24 @@ app.use((req, res, next) => {
   next();
 });
 
-app.get(/^\/_expo\/loaders(?:\/\(tabs\))?\/public-facing\/api(?:\/index)?\/?$/, async (req, res) => {
-  try {
-    const payload = await buildApiIndexLoaderPayload(getRequestOrigin(req));
-    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-    res.json(payload);
-  } catch (error) {
-    res.status(500).json({ error: error instanceof Error ? error.message : String(error) });
-  }
+const loaderBuilders = {
+  apiIndex: buildApiIndexLoaderPayload,
+  apiDetail: buildApiDetailLoaderPayload,
+  mcpIndex: buildMcpIndexLoaderPayload,
+  mcpDetail: buildMcpDetailLoaderPayload,
+};
+globalThis.fetch = createPublicFacingLoaderFetch({
+  builders: loaderBuilders,
+  getOrigin: () => requestOrigin.getStore(),
+  dispatchApi: createBuiltApiDispatcher(SERVER_BUILD_DIR),
+  baseFetch: nodeFetch,
 });
 
-app.get(/^\/_expo\/loaders(?:\/\(tabs\))?\/public-facing\/api\/([^/]+)\/?$/, async (req, res) => {
-  try {
-    const id = req.params[0];
-    const payload = await buildApiDetailLoaderPayload(getRequestOrigin(req), id);
-    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-    res.json(payload);
-  } catch (error) {
-    res.status(500).json({ error: error instanceof Error ? error.message : String(error) });
-  }
-});
-
-app.get(/^\/_expo\/loaders(?:\/\(tabs\))?\/public-facing\/mcp(?:\/index)?\/?$/, async (req, res) => {
-  try {
-    const payload = await buildMcpIndexLoaderPayload(getRequestOrigin(req));
-    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-    res.json(payload);
-  } catch (error) {
-    res.status(500).json({ error: error instanceof Error ? error.message : String(error) });
-  }
-});
-
-app.get(/^\/_expo\/loaders(?:\/\(tabs\))?\/public-facing\/mcp\/([^/]+)\/?$/, async (req, res) => {
-  try {
-    const id = req.params[0];
-    const payload = await buildMcpDetailLoaderPayload(getRequestOrigin(req), id);
-    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-    res.json(payload);
-  } catch (error) {
-    res.status(500).json({ error: error instanceof Error ? error.message : String(error) });
-  }
+app.get(LOADER_ROUTES.map((route) => route.pattern), async (req, res) => {
+  const response = await loadResponse(loaderBuilders, findLoader(req.path), getRequestOrigin(req));
+  res.status(response.status);
+  res.setHeader('Cache-Control', response.headers.get('Cache-Control'));
+  res.type('application/json').send(await response.text());
 });
 
 // Serve static files from client build. Let Expo Router handle extensionless

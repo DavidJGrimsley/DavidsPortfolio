@@ -59,7 +59,7 @@ export function SoftwareCard({ item, stats, ctaLabel, ctaHint, onPress }: Softwa
           </View>
         </View>
         
-        <StatusBadge status={item.status === 'active' ? 'active' : 'inactive'} />
+        <StatusBadge status={['active', 'live', 'healthy', 'ok'].includes(item.status?.toLowerCase() ?? '') ? 'active' : 'inactive'} />
       </View>
 
       {/* Description */}

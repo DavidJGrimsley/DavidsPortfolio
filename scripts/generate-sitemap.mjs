@@ -9,7 +9,7 @@ const { loadFirstEnvFile } = require('./env-loader.cjs');
 loadFirstEnvFile({ cwd: repoRoot, prefix: '[sitemap]' });
 
 const publicDir = path.join(repoRoot, 'public');
-const distDir = path.join(repoRoot, 'dist');
+const distDir = process.argv[2] ? path.resolve(process.argv[2]) : path.join(repoRoot, 'dist');
 
 const SITE_URL =
   process.env.EXPO_PUBLIC_SITE_ORIGIN?.trim() ||
