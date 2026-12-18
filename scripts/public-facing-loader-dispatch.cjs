@@ -72,11 +72,20 @@ function createPublicFacingLoaderFetch({ builders, getOrigin, dispatchApi, baseF
     const target = input instanceof Request ? input.url : String(input);
     if (origin && method === 'GET') {
       const url = new URL(target, origin);
-      if (url.origin === origin) {
+      const requestOrigin = new URL(origin);
+      // Expo's HTTP adapter constructs loader URLs from the unencrypted
+      // Passenger socket, so an HTTPS public request may yield an HTTP URL
+      // for its own host. Upgrade only our allowlisted internal GETs.
+      const sameApp = url.origin === requestOrigin.origin ||
+        (requestOrigin.protocol === 'https:' && url.protocol === 'http:' &&
+          url.host === requestOrigin.host);
+      if (sameApp) {
         const loader = findLoader(url.pathname);
         if (loader) return loadResponse(builders, loader, origin);
         if (isLocalDataApi(url.pathname)) {
-          return dispatchApi(new Request(input instanceof Request ? input : url, init));
+          url.protocol = requestOrigin.protocol;
+          const options = input instanceof Request ? new Request(input, init) : init;
+          return dispatchApi(new Request(url, options));
         }
       }
     }

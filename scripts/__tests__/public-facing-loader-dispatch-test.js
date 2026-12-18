@@ -49,6 +49,30 @@ it('dispatches only known metadata GETs on the active request origin', async () 
   expect(baseFetch).toHaveBeenCalledTimes(3);
 });
 
+it('upgrades same-host HTTP metadata requests from an HTTPS reverse-proxied loader', async () => {
+  const dispatchApi = jest.fn(async request => Response.json({ url: request.url, accept: request.headers.get('accept') }));
+  const baseFetch = jest.fn(async () => Response.json({ external: true }));
+  const builders = {
+    mcpIndex: async requestOrigin => ({ requestOrigin }),
+  };
+  const fetch = createPublicFacingLoaderFetch({ builders, getOrigin: () => origin, dispatchApi, baseFetch });
+  const loader = await fetch('http://portfolio.example/_expo/loaders/public-facing/mcp');
+  expect(await loader.json()).toEqual({ requestOrigin: origin });
+  const request = new Request('http://portfolio.example/api/registry?type=mcp', {
+    headers: { Accept: 'application/json' },
+  });
+  expect(await (await fetch(request)).json()).toEqual({
+    url: `${origin}/api/registry?type=mcp`,
+    accept: 'application/json',
+  });
+  await fetch('http://portfolio.example/api/public/quantum/v1/portfolio.json');
+  expect(dispatchApi.mock.calls[1][0].url).toBe(`${origin}/api/public/quantum/v1/portfolio.json`);
+  await fetch('http://upstream.example/api/registry');
+  await fetch('http://portfolio.example/unrelated');
+  expect(dispatchApi).toHaveBeenCalledTimes(2);
+  expect(baseFetch).toHaveBeenCalledTimes(2);
+});
+
 it('returns the same JSON error status for failed loader data', async () => {
   const builders = { mcpIndex: async () => { throw new Error('metadata unavailable'); } };
   const response = await loadResponse(builders, findLoader('/_expo/loaders/public-facing/mcp'), origin);

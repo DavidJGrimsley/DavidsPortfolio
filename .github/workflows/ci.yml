@@ -176,6 +176,32 @@ jobs:
               require_grep "MCP data" "mrdj-app-mcp" /tmp/djsportfolio-mcp.html
               require_header "staging cache reset header" "^clear-site-data:[[:space:]]*\"cache\"[[:space:]]*$" /tmp/djsportfolio-staging-host.headers
 
+              # Passenger terminates HTTPS before Node sees the socket. Expo's
+              # loader request URLs will be HTTP even though the public host is HTTPS.
+              for route in "mcp/index" "mcp/mrdj-app-mcp" "mcp/mrdj-pokemon-mcp" "api/quantum"; do
+                case "$route" in
+                  mcp/index) page="/public-facing/mcp"; expected="mrdj-app-mcp" ;;
+                  mcp/mrdj-app-mcp) page="/public-facing/$route"; expected="React Native, Expo Router" ;;
+                  mcp/mrdj-pokemon-mcp) page="/public-facing/$route"; expected="Pokemon strategy guides" ;;
+                  api/quantum) page="/public-facing/$route"; expected="General-purpose quantum services" ;;
+                esac
+                output="/tmp/djsportfolio-hosted-${route//\//-}.html"
+                curl --fail --silent --show-error \
+                  --header "Host: quizzical-hofstadter.108-175-12-95.plesk.page" \
+                  --header "X-Forwarded-Proto: https" \
+                  --header "Accept: text/html" \
+                  --output "$output" \
+                  "http://127.0.0.1:${PORT}$page"
+                require_grep "hosted SSR content for $page" "$expected" "$output"
+                if [ "$route" != "mcp/index" ]; then
+                  require_grep "hosted JSON-LD for $page" 'type="application/ld+json"' "$output"
+                  if [ "$(grep -o 'type="application/ld+json"' "$output" | wc -l)" -ne 1 ]; then
+                    echo "Expected exactly one hosted JSON-LD block for $page"
+                    exit 1
+                  fi
+                fi
+              done
+
               node ./scripts/verify-detail-seo.mjs "http://127.0.0.1:${PORT}"
               node ./scripts/verify-web-rendering.mjs "http://127.0.0.1:${PORT}"
               node ./scripts/verify-isquared-redirect.mjs "http://127.0.0.1:${PORT}"
