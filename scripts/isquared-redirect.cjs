@@ -1,8 +1,8 @@
 'use strict';
 
-// Public prototype that replaces the private /iSquared beta paths when the
+// Public landing page that replaces the private /iSquared beta paths when the
 // redirect flag is on. The beta gate itself stays mounted behind this.
-const ISQUARED_PROTOTYPE_URL = 'https://isquared.dev/prototype/';
+const ISQUARED_LANDING_URL = 'https://isquared.dev/';
 
 // 302 is the default. 301 is the permanent option, selected with
 // ISQUARED_REDIRECT_STATUS and no code change. Anything else falls back to 302.
@@ -39,12 +39,12 @@ function createIsquaredRedirect(env = process.env) {
     }
     // Temporary redirects should remain reversible in the browser.
     if (status === 302) res.setHeader('Cache-Control', 'no-store');
-    res.redirect(status, ISQUARED_PROTOTYPE_URL);
+    res.redirect(status, ISQUARED_LANDING_URL);
   };
 }
 
 module.exports = {
-  ISQUARED_PROTOTYPE_URL,
+  ISQUARED_LANDING_URL,
   isquaredRedirectEnabled,
   isquaredRedirectStatusCode,
   isIsquaredMountPath,

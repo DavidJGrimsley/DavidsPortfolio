@@ -3,7 +3,7 @@ const http = require('node:http');
 const path = require('node:path');
 const express = require('express');
 const {
-  ISQUARED_PROTOTYPE_URL,
+  ISQUARED_LANDING_URL,
   createIsquaredRedirect,
 } = require('../isquared-redirect.cjs');
 
@@ -103,12 +103,12 @@ describe('iSquared prototype redirect', () => {
     }
   );
 
-  test.each(['true', '1'])('ISQUARED_REDIRECT=%s redirects iSquared paths to the public prototype', async (flag) => {
+  test.each(['true', '1'])('ISQUARED_REDIRECT=%s redirects iSquared paths to the public landing page', async (flag) => {
     await withApp({ ISQUARED_REDIRECT: flag }, async (baseUrl) => {
       for (const pathname of REDIRECT_PATHS) {
         const res = await httpRequest(`${baseUrl}${pathname}`);
         expect(res.status).toBe(302);
-        expect(res.headers.location).toBe(ISQUARED_PROTOTYPE_URL);
+        expect(res.headers.location).toBe(ISQUARED_LANDING_URL);
         expect(res.headers['cache-control']).toBe('no-store');
       }
     });
@@ -118,11 +118,11 @@ describe('iSquared prototype redirect', () => {
     await withApp({ ISQUARED_REDIRECT: 'true' }, async (baseUrl) => {
       const post = await httpRequest(`${baseUrl}/iSquared/api/x`, { method: 'POST' });
       expect(post.status).toBe(302);
-      expect(post.headers.location).toBe(ISQUARED_PROTOTYPE_URL);
+      expect(post.headers.location).toBe(ISQUARED_LANDING_URL);
 
       const head = await httpRequest(`${baseUrl}/iSquared/admin/`, { method: 'HEAD' });
       expect(head.status).toBe(302);
-      expect(head.headers.location).toBe(ISQUARED_PROTOTYPE_URL);
+      expect(head.headers.location).toBe(ISQUARED_LANDING_URL);
     });
   });
 
@@ -130,7 +130,7 @@ describe('iSquared prototype redirect', () => {
     await withApp({ ISQUARED_REDIRECT: 'true' }, async (baseUrl) => {
       const res = await httpRequest(`${baseUrl}/iSquared/Prototype?s=q1`);
       expect(res.status).toBe(302);
-      expect(res.headers.location).toBe(ISQUARED_PROTOTYPE_URL);
+      expect(res.headers.location).toBe(ISQUARED_LANDING_URL);
     });
   });
 
@@ -149,7 +149,7 @@ describe('iSquared prototype redirect', () => {
     await withApp({ ISQUARED_REDIRECT: 'true' }, async (baseUrl) => {
       const res = await httpRequest(`${baseUrl}/iSquared/`);
       expect(res.status).toBe(302);
-      expect(res.headers.location).toBe(ISQUARED_PROTOTYPE_URL);
+      expect(res.headers.location).toBe(ISQUARED_LANDING_URL);
     });
 
     await withApp(
@@ -157,7 +157,7 @@ describe('iSquared prototype redirect', () => {
       async (baseUrl) => {
         const res = await httpRequest(`${baseUrl}/ISQUARED/anything`);
         expect(res.status).toBe(301);
-        expect(res.headers.location).toBe(ISQUARED_PROTOTYPE_URL);
+        expect(res.headers.location).toBe(ISQUARED_LANDING_URL);
         expect(res.headers['cache-control']).toBeUndefined();
       }
     );
@@ -167,7 +167,7 @@ describe('iSquared prototype redirect', () => {
       async (baseUrl) => {
         const res = await httpRequest(`${baseUrl}/iSquared/api/x`);
         expect(res.status).toBe(302);
-        expect(res.headers.location).toBe(ISQUARED_PROTOTYPE_URL);
+        expect(res.headers.location).toBe(ISQUARED_LANDING_URL);
       }
     );
   });
