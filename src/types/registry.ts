@@ -131,8 +131,9 @@ export interface MCPTool {
 }
 
 export interface MCPResource {
-  uri: string;
+  uri?: string;
   name: string;
+  fileName?: string;
   title?: string;
   description?: string;
   mimeType?: string;
@@ -167,6 +168,7 @@ export interface MCPPortfolio {
     icon?: string;
     description?: string;
     repoUrl?: string;
+    mcpEndpointUrl?: string;
     docsUrl?: string;
     status: string;
     featured?: boolean;

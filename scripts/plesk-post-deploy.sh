@@ -173,54 +173,23 @@ if [ "${POST_DEPLOY_ENV_CHECK_ONLY-}" = "1" ]; then
 	exit 0
 fi
 
-previous_dist=""
-if [ -d "dist" ]; then
-	echo "[plesk-post-deploy] Existing dist ownership:"
-	ls -ld dist || true
-
-	if [ -w "dist" ]; then
-		previous_dist="dist.previous.$(date +%Y%m%d%H%M%S)"
-		echo "[plesk-post-deploy] Moving existing writable dist aside to $previous_dist"
-		mv dist "$previous_dist"
-	else
-		stale_dist="dist.stale.$(date +%Y%m%d%H%M%S)"
-		echo "[plesk-post-deploy] dist is not writable; attempting to move it aside to $stale_dist"
-		if mv dist "$stale_dist"; then
-			echo "[plesk-post-deploy] Moved stale dist to $stale_dist"
-			previous_dist="$stale_dist"
-		else
-			echo "[plesk-post-deploy] Failed to move non-writable dist. Fix ownership, for example:" >&2
-			echo "[plesk-post-deploy]   sudo chown -R \$(stat -c '%U:%G' .) dist" >&2
-			exit 1
-		fi
-	fi
-fi
-
 echo '[plesk-post-deploy] Installing dependencies'
 if ! npm ci --include=dev; then
 	echo '[plesk-post-deploy] npm ci failed.' >&2
-	if [ -n "$previous_dist" ] && [ -d "$previous_dist" ]; then
-		rm -rf dist
-		mv "$previous_dist" dist
-		echo "[plesk-post-deploy] Restored previous dist from $previous_dist"
-	fi
 	exit 1
 fi
 
+# The exporter builds and validates the renderer and metadata in a staging
+# directory before replacing dist; keep the previous build available until then.
 echo '[plesk-post-deploy] Building web output'
 if ! npm run build:web:deploy; then
 	echo '[plesk-post-deploy] build failed.' >&2
-	if [ -n "$previous_dist" ] && [ -d "$previous_dist" ]; then
-		rm -rf dist
-		mv "$previous_dist" dist
-		echo "[plesk-post-deploy] Restored previous dist from $previous_dist"
-	fi
 	exit 1
 fi
 
-if [ -n "$previous_dist" ] && [ -d "$previous_dist" ]; then
-	rm -rf "$previous_dist"
-fi
+node -e "require('./scripts/assert-ssr-build.cjs').assertSsrBuild('dist/server'); require('./dist/client/__djsportfolio_build.json');"
+test -s dist/client/__djsportfolio_build.txt
+test -s dist/client/__djsportfolio_build.js
 
 mkdir -p tmp
 touch tmp/restart.txt

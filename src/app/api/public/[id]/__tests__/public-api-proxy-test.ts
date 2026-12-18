@@ -105,6 +105,26 @@ describe('dynamic public API proxy', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('rejects public proxy aliases when a reverse proxy supplies the actual public host', async () => {
+    process.env.EXPO_PUBLIC_QUANTUM_API_BASE_URL =
+      'https://davidjgrimsley.com/api/public/quantum-echo-api/v1';
+    const response = await GET(
+      new Request('http://localhost:3000/api/public/quantum/v1/health', {
+        headers: {
+          'x-forwarded-host': 'davidjgrimsley.com',
+          'x-forwarded-proto': 'https',
+        },
+      }),
+      { id: 'quantum', segments: ['v1', 'health'] }
+    );
+
+    expect(response.status).toBe(500);
+    await expect(response.json()).resolves.toMatchObject({
+      error: 'public_api_proxy_not_configured',
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('forwards bearer and api key headers for authenticated API surfaces', async () => {
     await POST(
       new Request('http://localhost:3000/api/public/quantum/v1/keys', {

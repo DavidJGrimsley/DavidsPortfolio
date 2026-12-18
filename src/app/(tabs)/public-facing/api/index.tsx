@@ -18,7 +18,10 @@ export const generateMetadata: GenerateMetadataFunction = () => landingMetadata(
 // =============================================================================
 // FALLBACK DATA (for static export or when registry unavailable)
 // =============================================================================
-const FALLBACK_APIS = (apisData.apis ?? []) as ApiCardItem[];
+const FALLBACK_APIS = (apisData.apis ?? []).map((api) => ({
+  ...api,
+  status: 'offline',
+})) as ApiCardItem[];
 
 type ApiCardItem = {
   id: string;
@@ -179,7 +182,7 @@ export async function loader(
         }
         const wrapped = await portfolioRes.json();
         const portfolio: APIPortfolio = wrapped.data?.portfolio ?? wrapped;
-        return {
+        const item = {
           id: portfolio.api.id || server.id,
           name: portfolio.api.name,
           version: portfolio.api.version,
@@ -194,6 +197,7 @@ export async function loader(
           uptime: portfolio.api.uptime,
           endpoints: portfolio.endpoints?.length,
         } as ApiCardItem;
+        return { item, fromCache: wrapped.source === 'fallback' };
       } catch (err) {
         console.warn(`Error fetching portfolio for ${server.id}:`, err);
         return null;
@@ -201,13 +205,15 @@ export async function loader(
     });
     
     const results = await Promise.all(apiPromises);
-    const apis = results.filter((api): api is ApiCardItem => api !== null);
+    const apis = results.flatMap((result) => result ? [result.item] : []);
+    const fromCache = response.source === 'fallback' ||
+      results.some((result) => !result || result.fromCache) || apis.length === 0;
     
     return {
       apis: apis.length > 0 ? apis : FALLBACK_APIS,
-      fromCache: apis.length === 0,
+      fromCache,
       loadedAt: new Date().toISOString(),
-      method: 'data-loader',
+      method: apis.length > 0 ? 'data-loader' : 'fallback',
     };
   } catch (error) {
     console.error('Loader error:', error);
@@ -300,9 +306,7 @@ function APIListContent() {
               cache: 'no-store',
             });
 
-            let status = true;
             if (!portfolioRes.ok) {
-              status = false;
               throw new Error(`Portfolio fetch failed: ${portfolioRes.status}`);
             }
 
@@ -317,7 +321,7 @@ function APIListContent() {
               baseUrl: portfolio.api.baseUrl,
               docsUrl: portfolio.api.docsUrl,
               healthUrl: portfolio.api.healthUrl,
-              status: status ? 'active' : 'inactive',
+              status: portfolio.api.status,
               featured: portfolio.api.featured,
               tags: portfolio.api.tags ?? [],
               uptime: portfolio.api.uptime,

@@ -639,7 +639,7 @@ function APIDetailContent() {
   const statusRaw = (api.status ?? "").toLowerCase();
   const isLive =
     source === "live" &&
-    (statusRaw === "active" || statusRaw === "healthy" || statusRaw === "live");
+    (statusRaw === "active" || statusRaw === "healthy" || statusRaw === "live" || statusRaw === "ok");
   const isSynced = source === "live";
   const apiAuth = api.auth;
   const showApiKeyDashboard = Boolean(apiAuth?.showApiKeyDashboard);

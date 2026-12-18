@@ -404,6 +404,7 @@ function MCPDetailContent() {
   const mcpBaseUrl = `https://davidjgrimsley.com/public-facing/mcp/${mcpId}`;
   const mcpEndpointUrl =
     endpoints.find((endpoint) => endpoint.id === "mcp-endpoint")?.url ??
+    mcpInfo.mcpEndpointUrl ??
     `${mcpBaseUrl}/mcp`;
   const githubRepoUrl =
     mcpInfo.repoUrl ?? "https://github.com/DavidJGrimsley";
@@ -486,9 +487,9 @@ function MCPDetailContent() {
 
         {resources.map((resource, index) => {
           const resourceUri = resource.uri ?? "";
-          const fileName = resourceUri
+          const fileName = resource.fileName ?? (resourceUri
             ? (resourceUri.split("/").pop() ?? resourceUri)
-            : (resource.name ?? `resource-${index + 1}`);
+            : (resource.name ?? `resource-${index + 1}`));
           const resourceTitle = resource.title ?? resource.name ?? fileName;
           return (
             <MCPResourceCard
