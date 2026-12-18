@@ -235,7 +235,7 @@ app.use((req, res, next) => {
 });
 
 // Optional redirect of /iSquared (any case, any subpath, including /admin and /api)
-// to the public prototype. Off unless ISQUARED_REDIRECT is "true" or "1".
+// to the public landing page. Off unless ISQUARED_REDIRECT is "true" or "1".
 // Mounted before the private beta so those paths never reach the gate. The beta
 // router, database, and admin stay in place; unsetting the flag restores today.
 const isquaredRedirect = createIsquaredRedirect();
