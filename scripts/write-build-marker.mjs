@@ -48,7 +48,8 @@ const branch =
 const shortSha = sha === 'unknown' ? 'unknown' : sha.slice(0, 7);
 const builtAt = new Date().toISOString();
 
-const outputDir = path.join(process.cwd(), 'dist', 'client');
+const distDir = process.argv[2] ? path.resolve(process.argv[2]) : path.join(process.cwd(), 'dist');
+const outputDir = path.join(distDir, 'client');
 const sequencePath = path.join(process.cwd(), '.plesk-build-seq');
 const txtPath = path.join(outputDir, '__djsportfolio_build.txt');
 const jsonPath = path.join(outputDir, '__djsportfolio_build.json');

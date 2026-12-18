@@ -109,6 +109,7 @@ describe('iSquared prototype redirect', () => {
         const res = await httpRequest(`${baseUrl}${pathname}`);
         expect(res.status).toBe(302);
         expect(res.headers.location).toBe(ISQUARED_PROTOTYPE_URL);
+        expect(res.headers['cache-control']).toBe('no-store');
       }
     });
   });
@@ -157,6 +158,7 @@ describe('iSquared prototype redirect', () => {
         const res = await httpRequest(`${baseUrl}/ISQUARED/anything`);
         expect(res.status).toBe(301);
         expect(res.headers.location).toBe(ISQUARED_PROTOTYPE_URL);
+        expect(res.headers['cache-control']).toBeUndefined();
       }
     );
 

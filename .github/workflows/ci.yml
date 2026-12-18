@@ -95,6 +95,7 @@ jobs:
           cat dist/client/__djsportfolio_build.txt
           echo "__djsportfolio_build.json"
           cat dist/client/__djsportfolio_build.json
+          test -s dist/client/__djsportfolio_build.js
 
       - name: Smoke test production server startup
         shell: bash
@@ -107,6 +108,7 @@ jobs:
           EXPO_PUBLIC_SUPABASE_ANON_KEY: ci-anon-key
           EXPO_PUBLIC_QUANTUM_API_BASE_URL: https://davidjgrimsley.com/public-facing/api/quantum/v1
           QUANTUM_BACKEND_API_KEY: ci-backend-key
+          ISQUARED_REDIRECT: 'true'
         run: |
           require_grep() {
             label="$1"
@@ -176,6 +178,7 @@ jobs:
 
               node ./scripts/verify-detail-seo.mjs "http://127.0.0.1:${PORT}"
               node ./scripts/verify-web-rendering.mjs "http://127.0.0.1:${PORT}"
+              node ./scripts/verify-isquared-redirect.mjs "http://127.0.0.1:${PORT}"
 
               if grep -q 'Failed to load loader data' /tmp/djsportfolio-api-index.html /tmp/djsportfolio-api-quantum.html /tmp/djsportfolio-mcp.html; then
                 echo "SSR route smoke found loader failure text"
@@ -340,4 +343,9 @@ jobs:
             --expected-sha "$EXPECTED_DEPLOY_SHA" \
             --interval-ms 10000 \
             --timeout-ms 360000
+
+      - name: Verify production iSquared redirect
+        env:
+          SITE_URL: ${{ env.PRODUCTION_SITE_URL }}
+        run: node ./scripts/verify-isquared-redirect.mjs "$SITE_URL"
 

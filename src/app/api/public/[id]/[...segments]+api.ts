@@ -27,11 +27,7 @@ function isSupportedPublicApi(id: string) {
   return normalizeRouteId(id) === QUANTUM_ROUTE_ID;
 }
 
-function getPublicProxyBasePath(id: string) {
-  return `/api/public/${normalizeRouteId(id)}/v1`;
-}
-
-function normalizeQuantumUpstreamBaseUrl(request: Request, routeId: string) {
+function normalizeQuantumUpstreamBaseUrl(request: Request) {
   loadServerRuntimeEnv(request);
 
   const raw = process.env.EXPO_PUBLIC_QUANTUM_API_BASE_URL?.trim();
@@ -52,12 +48,16 @@ function normalizeQuantumUpstreamBaseUrl(request: Request, routeId: string) {
   try {
     const requestUrl = new URL(request.url);
     const upstreamUrl = new URL(normalized);
-    const publicProxyBasePath = getPublicProxyBasePath(routeId);
+    const origin = resolveRequestOrigin(request);
+    const publicProxyBasePaths = [...QUANTUM_LEGACY_IDS].map((id) => `/api/public/${id}/v1`);
+    const upstreamHost = upstreamUrl.host.toLowerCase();
+    const requestHosts = [requestUrl.host.toLowerCase(), origin ? new URL(origin).host.toLowerCase() : ''];
 
     if (
-      requestUrl.host.toLowerCase() === upstreamUrl.host.toLowerCase() &&
-      (upstreamUrl.pathname === publicProxyBasePath ||
-        upstreamUrl.pathname.startsWith(`${publicProxyBasePath}/`))
+      requestHosts.includes(upstreamHost) &&
+      publicProxyBasePaths.some((path) =>
+        upstreamUrl.pathname === path || upstreamUrl.pathname.startsWith(`${path}/`)
+      )
     ) {
       return null;
     }
@@ -226,7 +226,7 @@ async function handlePublicApiProxy(
     );
   }
 
-  const upstreamBaseUrl = normalizeQuantumUpstreamBaseUrl(request, routeId);
+  const upstreamBaseUrl = normalizeQuantumUpstreamBaseUrl(request);
   if (!upstreamBaseUrl) {
     return Response.json(
       {

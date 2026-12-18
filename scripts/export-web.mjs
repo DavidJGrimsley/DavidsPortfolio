@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 
@@ -42,7 +42,17 @@ try {
   await safeWebExport(
     repoRoot,
     (stage) => runExpoExport({ ...envFromFile, ...process.env }, stage),
-    (stage) => assertSsrBuild(path.join(stage, 'server')),
+    (stage) => {
+      assertSsrBuild(path.join(stage, 'server'));
+      // Both normal and deploy exports must publish complete metadata with
+      // the same renderer and assets, even during overlapping deploy triggers.
+      for (const script of ['generate-sitemap.mjs', 'write-build-marker.mjs']) {
+        execFileSync(process.execPath, [path.join(repoRoot, 'scripts', script), stage], {
+          cwd: repoRoot,
+          stdio: 'inherit',
+        });
+      }
+    },
   );
 } catch (error) {
   console.error(`[export-web] ${error instanceof Error ? error.message : String(error)}`);
